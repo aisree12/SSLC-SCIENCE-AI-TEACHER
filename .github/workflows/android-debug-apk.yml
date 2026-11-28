@@ -75,10 +75,10 @@ jobs:
           rm -f science-cert.txt
 
       - name: Run unit tests
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: gradle --no-daemon --no-configuration-cache :app:testDebugUnitTest
 
       - name: Build production APK and AAB
-        run: gradle --no-daemon :app:assembleRelease :app:bundleRelease --stacktrace
+        run: gradle --no-daemon --no-configuration-cache :app:assembleRelease :app:bundleRelease --stacktrace
 
       - name: Verify APK and AAB signatures
         run: |
