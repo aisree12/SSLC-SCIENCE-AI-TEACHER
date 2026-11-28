@@ -1,4 +1,4 @@
-name: Android debug APK
+name: Science Android production release
 
 on:
   push:
@@ -6,18 +6,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: android-debug-apk-${{ github.ref }}
-  cancel-in-progress: true
+  group: science-production-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build Science APK with permanent signing key
+  build-release:
+    name: Build and verify signed Science APK and AAB
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - name: Check out source
+      - name: Checkout source
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -39,7 +40,7 @@ jobs:
       - name: Install Android platform
         run: sdkmanager "platforms;android-36.1"
 
-      - name: Load and verify permanent Science signing key
+      - name: Load and verify existing Science signing key
         env:
           SCIENCE_KEYSTORE_BASE64: ${{ secrets.SCIENCE_KEYSTORE_BASE64 }}
           SCIENCE_KEYSTORE_PASSWORD: ${{ secrets.SCIENCE_KEYSTORE_PASSWORD }}
@@ -49,7 +50,7 @@ jobs:
           set -euo pipefail
           for name in SCIENCE_KEYSTORE_BASE64 SCIENCE_KEYSTORE_PASSWORD SCIENCE_KEY_ALIAS SCIENCE_KEY_PASSWORD; do
             if [ -z "${!name}" ]; then
-              echo "::error::Required Science signing secret is missing: $name"
+              echo "::error::Required existing Science signing secret is missing: $name"
               exit 1
             fi
           done
@@ -57,25 +58,63 @@ jobs:
           printf '%s' "$SCIENCE_KEYSTORE_BASE64" | base64 --decode > science-signing.keystore
           test -s science-signing.keystore
           keytool -list -v -keystore science-signing.keystore \
-            -storepass "$SCIENCE_KEYSTORE_PASSWORD" -alias "$SCIENCE_KEY_ALIAS" \
-            > science-signing-certificate.txt
-
-          echo "Verified Science signing certificate:"
-          grep -E 'SHA1:|SHA256:' science-signing-certificate.txt
+            -storepass "$SCIENCE_KEYSTORE_PASSWORD" -alias "$SCIENCE_KEY_ALIAS" > science-cert.txt
+          EXPECTED=$(awk '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}' science-cert.txt)
+          if [ -z "$EXPECTED" ]; then
+            echo "::error::Could not read SHA-256 fingerprint from the existing Science key."
+            exit 1
+          fi
+          echo "Existing Science signing certificate SHA-256: $EXPECTED"
           {
             echo "SCIENCE_KEYSTORE_PATH=$GITHUB_WORKSPACE/science-signing.keystore"
             echo "SCIENCE_KEYSTORE_PASSWORD=$SCIENCE_KEYSTORE_PASSWORD"
             echo "SCIENCE_KEY_ALIAS=$SCIENCE_KEY_ALIAS"
             echo "SCIENCE_KEY_PASSWORD=$SCIENCE_KEY_PASSWORD"
+            echo "EXPECTED_CERT_SHA256=$EXPECTED"
           } >> "$GITHUB_ENV"
+          rm -f science-cert.txt
 
-      - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+      - name: Run unit tests
+        run: gradle --no-daemon :app:testDebugUnitTest
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+      - name: Build production APK and AAB
+        run: gradle --no-daemon :app:assembleRelease :app:bundleRelease --stacktrace
+
+      - name: Verify APK and AAB signatures
+        run: |
+          set -euo pipefail
+          APK=$(find app/build/outputs/apk/release -name '*.apk' -print -quit)
+          AAB=$(find app/build/outputs/bundle/release -name '*.aab' -print -quit)
+          test -n "$APK"
+          test -n "$AAB"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK" | tee apk-cert.txt
+          APK_CERT=$(sed -n 's/.*certificate SHA-256 digest: //p' apk-cert.txt | head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [ "$APK_CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK certificate does not match the existing Science key."
+            exit 1
+          fi
+
+          jarsigner -verify "$AAB"
+          keytool -printcert -jarfile "$AAB" > aab-cert.txt
+          AAB_CERT=$(awk '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}' aab-cert.txt)
+          if [ "$AAB_CERT" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::AAB certificate does not match the existing Science key."
+            exit 1
+          fi
+
+          echo "Both production outputs match the existing Science signing certificate."
+          sha256sum "$APK" "$AAB"
+
+      - name: Publish signed APK and AAB to GitHub Releases
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: sslc-science-ai-teacher-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          tag_name: science-v1.0.0
+          name: SSLC Science AI Teacher 1.0.0
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          files: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
