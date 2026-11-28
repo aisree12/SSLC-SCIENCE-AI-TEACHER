@@ -26,11 +26,12 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      // Reuse the Science app's existing permanent key; never generate a replacement.
+      val keystorePath = System.getenv("SCIENCE_KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword = System.getenv("SCIENCE_KEYSTORE_PASSWORD")
+      keyAlias = System.getenv("SCIENCE_KEY_ALIAS")
+      keyPassword = System.getenv("SCIENCE_KEY_PASSWORD")
     }
     create("debugConfig") {
       // A permanent Science-only keystore is supplied by GitHub Actions secrets.
